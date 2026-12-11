@@ -2,14 +2,12 @@
     'use strict';
 
     var app = window.Lampa;
-    var supportedVersions = ['3.5.1', '3.5.3'];
-    if (!app || !app.Manifest || supportedVersions.indexOf(app.Manifest.app_version) === -1 ||
-        !app.Player || !app.Player.listener || !app.PlayerPlaylist ||
-        window.jellyInstalled) {
+    var listener = app && app.Player && app.Player.listener;
+    var playlist = app && app.PlayerPlaylist;
+    if (window.jellyInstalled || !listener || typeof listener.follow !== 'function' ||
+        !playlist || typeof playlist.get !== 'function') {
         return;
     }
-
-    var playlist = app.PlayerPlaylist;
 
     function canWrap(data, descriptor) {
         return descriptor
@@ -73,7 +71,7 @@
     }
 
     function onCreate(event) {
-        var data = event.data;
+        var data = event && event.data;
         if (!data || typeof data !== 'object') return;
 
         var originalRegion = Object.getOwnPropertyDescriptor(data, 'ad_region');
