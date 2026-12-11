@@ -2,7 +2,8 @@
     'use strict';
 
     var app = window.Lampa;
-    if (!app || !app.Manifest || app.Manifest.app_version !== '3.5.1' ||
+    var supportedVersions = ['3.5.1', '3.5.3'];
+    if (!app || !app.Manifest || supportedVersions.indexOf(app.Manifest.app_version) === -1 ||
         !app.Player || !app.Player.listener || !app.PlayerPlaylist ||
         window.jellyInstalled) {
         return;
