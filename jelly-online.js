@@ -1,11 +1,11 @@
-// Jelly Online 2.1.0 | Lampa 3.5.8 | ES5
+// Jelly Online 3.0.0 | Lampa 3.5.8 | ES5
 (function (w, $) {
   'use strict';
   var L = w.Lampa;
   if (!L || !$ || w.JellyOnline || !L.Listener || !L.Select) return;
   var api = 'https://aniliberty.top/api/v1/',
     arc = 'https://archive.org/';
-  var version = '2.1.0',
+  var version = '3.0.0',
     serial = 0,
     stats = {},
     probeCache = {},
@@ -31,10 +31,6 @@
       .trim();
   }
   function urlOK(s) {
-    if (typeof s === 'string' && /^http:\/\//i.test(s)) {
-      var b = lcBase(get('lampac', ''));
-      return !!(b && s.indexOf(b + '/') === 0 && !/[\s<>"'\\]/.test(s));
-    }
     return typeof s === 'string' && /^https:\/\/[a-z0-9.-]+(?::\d+)?\/[^\s<>"'\\]+$/i.test(s);
   }
   function num(x) {
@@ -84,6 +80,7 @@
       };
       x.onload = function () {
         if (x.status < 200 || x.status >= 300) return finish('HTTP ' + x.status);
+        if (kind === 'embed') return finish(null, x.responseText);
         if (kind === 'head')
           return finish(null, !/text\/html/i.test(x.getResponseHeader('Content-Type') || ''));
         if (kind === 'hls')
@@ -150,6 +147,7 @@
         Number(blocked(a)) - Number(blocked(b)) ||
         Number(ap) - Number(bp) ||
         Number(b.source === preferred) - Number(a.source === preferred) ||
+        (!max ? Number(!!b.adaptive) - Number(!!a.adaptive) : 0) ||
         (ap ? a.q - b.q : b.q - a.q) ||
         score(b) - score(a)
       );
@@ -211,6 +209,283 @@
     });
     return all;
   }
+  // Public guest catalog. Never read credentials from Lampa or other extensions.
+  var filmixSession = '';
+  function filmixQuery(action, story, cb) {
+    if (!filmixSession) {
+      for (var i = 0; i < 16; i++) filmixSession += Math.floor(Math.random() * 16).toString(16);
+    }
+    var scheme = w.location && w.location.protocol === 'http:' ? 'http:' : 'https:';
+    var url =
+      scheme +
+      '//filmixapp.cyou/api/v2/' +
+      action +
+      '?user_dev_id=' +
+      filmixSession +
+      '&user_dev_name=Jelly%20Online&user_dev_token=&user_dev_vendor=Lampa&user_dev_os=webOS&user_dev_apk=3.0.0&app_lang=ru-rRU';
+    if (story) url += '&story=' + encodeURIComponent(story);
+    json(url, function (err, obj) {
+      if (err && scheme === 'https:' && err === 'сеть или CORS') err = 'HTTPS API недоступен';
+      cb(err, obj);
+    });
+  }
+  function studio(label, originalRu) {
+    var v = safe(label),
+      k = ' ' + norm(v) + ' ';
+    if (
+      !v ||
+      /заблокир|правообладател|трейлер|субтит|укр|укра|[іїєґ]|польск|английск|белорус|казах|татар|узбек|грузин|комментар|commentary|delete|subtitle|trailer|uaflix|1\s*\+\s*1/i.test(
+        v
+      ) ||
+      / (ukr|uk|ua|eng|en|de|pl|jpn|jap|fr|ger|pol|kaz|ita|tur|uzb|esp|subs|vip) /.test(k)
+    )
+      return '';
+    if (/оригинал|original| orig /.test(k) && !originalRu && !/ рус |русск| rus /.test(k)) return '';
+    if (/оригинал/.test(k)) return 'Оригинал (русский)';
+    if (/ (?:стс|ctc) /.test(k)) return 'СТС';
+    if (/param(?:o|a)unt comedy/.test(k)) return 'Paramount Comedy';
+    if (/кураж бамбей|куражбамбей/.test(k)) return 'Кураж-Бамбей';
+    if (/ lostfilm | lost film /.test(k)) return 'LostFilm';
+    if (/ tvshows | tv shows /.test(k)) return 'TVShows';
+    if (
+      !/[а-яё]/i.test(v) &&
+      !/ (?:rus|ru|newstudio|alexfilm|baibako|hdrezka|ideafilm|coldfilm|ams|dubstudio|dubbing|redheadsound|jaskier|kerob|anidub|anilibria) /.test(
+        k
+      )
+    )
+      return '';
+    return v;
+  }
+  function filmixRows(post) {
+    var rows = [],
+      p = post && post.player_links;
+    if (!p || post.blocked || post.paid) return rows;
+    var ru =
+      post.original_language === 'ru' ||
+      [].concat(post.countries || []).some(function (c) {
+        return /^(Россия|СССР)$/i.test(c);
+      });
+    function one(file, voice, s, e) {
+      if (!file || file.blocked || typeof file.link !== 'string') return;
+      var address = file.link;
+      if (
+        !/^https:\/\/(?:[a-z0-9-]+\.)+(?:werkecdn\.me|cdnsqu\.com)\//i.test(address) ||
+        /\/abuse_|\/preview\//i.test(address)
+      )
+        return;
+      voice = studio(voice, ru);
+      if (!voice) return;
+      var fmt = address.match(/\[([\d,]+)\](?=\.mp4(?:\?|$))/i);
+      var qs = fmt ? fmt[1].split(',') : file.qualities;
+      if (!Array.isArray(qs)) return;
+      qs.forEach(function (value) {
+        var q = num(value);
+        if (!q || q > 480) return;
+        var link = fmt
+          ? address.replace(fmt[0], String(q))
+          : address.replace(/%s(?=\.mp4(?:\?|$))/i, String(q));
+        if (!/_\d+\.mp4(?:\?|$)/i.test(link) || !new RegExp('_' + q + '\\.mp4(?:\\?|$)', 'i').test(link))
+          return;
+        var direct = row('Filmix', voice, s, e, q, link);
+        direct.issued = Date.now();
+        rows.push(direct);
+      });
+    }
+    Object.keys(p.playlist || {}).forEach(function (s) {
+      if (!num(s)) return;
+      var season = p.playlist[s];
+      Object.keys(season || {}).forEach(function (voice) {
+        var files = season[voice];
+        Object.keys(files || {}).forEach(function (e) {
+          if (num(e)) one(files[e], voice, s, e);
+        });
+      });
+    });
+    if (!rows.length)
+      Object.keys(p.movie || {}).forEach(function (key) {
+        var f = p.movie[key];
+        if (f) one(f, f.translation, 0, 0);
+      });
+    return uniq(rows);
+  }
+  function filmix(query, done) {
+    filmixQuery('search', query, function (err, items) {
+      var hits = [];
+      if (Array.isArray(items))
+        items.slice(0, 30).forEach(function (r) {
+          if (!r || !numId(r.id) || !r.title || r.blocked || r.paid) return;
+          hits.push({
+            name: safe(r.title),
+            year: num(r.year),
+            id: 'fx:' + r.id,
+            label: 'Filmix · до 480p',
+            load: function (cb) {
+              filmixQuery('post/' + r.id, '', function (problem, post) {
+                var rows =
+                  post &&
+                  String(post.id) === String(r.id) &&
+                  norm(post.title) === norm(r.title) &&
+                  (!r.year || Number(post.year) === Number(r.year))
+                    ? filmixRows(post)
+                    : [];
+                cb(problem || (!rows.length ? 'Нет русских потоков в гостевом режиме' : null), rows);
+              });
+            }
+          });
+        });
+      done({ name: 'Filmix', hits: hits, err: err || (!Array.isArray(items) ? 'Нет ответа каталога' : '') });
+    });
+  }
+  // Read plain JSON fields only. Never execute scripts or insert provider markup.
+  function collapseRows(text) {
+    var list = [],
+      fields = {},
+      section = '';
+    if (typeof text !== 'string' || /^\s*blocked\s*:\s*true\b/im.test(text)) return list;
+    text.split(/\r?\n/).forEach(function (line) {
+      var part = line.match(/^\s*(seasons|source|playlist|hls|audio)\s*:\s*(.+)$/);
+      if (!part) return;
+      var k = part[1];
+      if (k === 'source' || k === 'playlist') {
+        section = k;
+        return;
+      }
+      if (!section) return;
+      try {
+        fields[k] = JSON.parse(part[2].trim().replace(/,$/, ''));
+      } catch (ignore) {}
+    });
+    function add(d, s, e) {
+      if (
+        !d ||
+        d.blocked ||
+        !d.audio ||
+        !Array.isArray(d.audio.names) ||
+        !urlOK(d.hls) ||
+        !/\.m3u8(?:[?#]|$)/i.test(d.hls)
+      )
+        return;
+      d.audio.names.forEach(function (name, i) {
+        var v = studio(name, false);
+        if (!v) return;
+        var r = row('Collaps', v, s, e, 0, d.hls);
+        r.issued = Date.now();
+        r.trackIndex = i;
+        r.trackName = name;
+        r.adaptive = true;
+        list.push(r);
+      });
+    }
+    if (Array.isArray(fields.seasons)) {
+      fields.seasons.forEach(function (s) {
+        if (!s || s.blocked || !num(s.season) || !Array.isArray(s.episodes)) return;
+        s.episodes.forEach(function (e) {
+          if (e && num(e.episode)) add(e, s.season, e.episode);
+        });
+      });
+    } else if (section === 'source') add(fields, 0, 0);
+    return uniq(list);
+  }
+  function collapseId(movie) {
+    var imdb = movie.imdb_id || (movie.external_ids || {}).imdb_id;
+    var kp = movie.kinopoisk_id || movie.kp_id || (movie.source === 'kinopoisk' ? movie.id : 0);
+    if (/^tt\d{5,12}$/.test(imdb)) return 'imdb/' + imdb;
+    if (numId(kp) && Number(kp)) return 'kp/' + kp;
+    return '';
+  }
+  function collaps(movie, done) {
+    var id = collapseId(movie);
+    if (!id) return done({ name: 'Collaps', hits: [], err: 'У карточки нет IMDb или Кинопоиск ID' });
+    var hit = {
+      id: 'co:' + id,
+      name: safe(movie.title || movie.name),
+      year: String(movie.release_date || movie.first_air_date || '').slice(0, 4),
+      label: 'Collaps · HLS',
+      load: function (cb) {
+        call('https://api.delivembd.ws/embed/' + id, 'embed', function (err, html) {
+          var rows = collapseRows(html);
+          cb(err || (!rows.length ? 'Нет открытых русских потоков Collaps' : null), rows);
+        });
+      }
+    };
+    done({ name: 'Collaps', hits: [hit] });
+  }
+  function pairDirect(movie, hits) {
+    var col = hits.filter(function (h) {
+      return /^co:/.test(h.id);
+    })[0];
+    if (!col || !num(col.year)) return;
+    var same = hits.filter(function (h) {
+      return /^fx:/.test(h.id) && norm(h.name) === norm(col.name) && String(h.year) === String(col.year);
+    });
+    if (same.length !== 1) return;
+    var tv = !!(movie.name || movie.first_air_date || movie.number_of_seasons || movie.media_type === 'tv');
+    return {
+      id: col.id,
+      name: 'Filmix + Collaps · ' + col.name,
+      label: 'Общий выбор озвучек и резерв',
+      load: function (cb, refresh) {
+        parallel(
+          [col, same[0]].map(function (h) {
+            return function (next) {
+              h.load(function (err, rows) {
+                next(
+                  (rows || []).filter(function (s) {
+                    return !!s.ep === tv;
+                  })
+                );
+              }, refresh);
+            };
+          }),
+          function (results) {
+            var a = results[0],
+              b = results[1];
+            if (!a.length && !b.length) return cb('Оба источника недоступны', []);
+            if (!refresh && (!a.length || !b.length))
+              note('Ответил только ' + (a.length ? 'Collaps' : 'Filmix'));
+            cb(null, uniq(a.concat(b)));
+          }
+        );
+      }
+    };
+  }
+  function setAudio(work, s) {
+    work.jellyAudio =
+      typeof s.trackIndex === 'number' ? { index: s.trackIndex, name: s.trackName, url: s.url } : null;
+  }
+  if (L.PlayerVideo && L.PlayerVideo.listener && typeof L.PlayerVideo.listener.follow === 'function') {
+    L.PlayerVideo.listener.follow('tracks', function (event) {
+      var work = L.Player.playdata && L.Player.playdata(),
+        want = work && work.jellyOnline && work.jellyAudio;
+      if (!want || work.url !== want.url || !event || !event.tracks || !event.tracks.length) return;
+      var tracks = Array.prototype.slice.call(event.tracks);
+      var choice =
+        tracks.filter(function (t) {
+          return (
+            norm(t.name || t.label) === norm(want.name) || norm(t.name || t.label) === 'rus' + want.index
+          );
+        })[0] || tracks[want.index];
+      if (!choice || !/^(?:ru|rus|und|)(?:[-_]\w+)?$/i.test(choice.language || choice.lang || '')) {
+        note('Проверьте дорожку в меню плеера');
+        return;
+      }
+      work.jellyAudio = null;
+      try {
+        tracks.forEach(function (t) {
+          if (t !== choice && t.enabled === true) t.enabled = false;
+        });
+        choice.enabled = true;
+        tracks.forEach(function (t) {
+          try {
+            t.selected = t === choice;
+          } catch (ignore) {}
+        });
+      } catch (e) {
+        note('Выберите озвучку в меню плеера');
+      }
+    });
+  }
+
   function release(r) {
     var a = [];
     if (!r || r.is_blocked_by_geo || r.is_blocked_by_copyrights || !Array.isArray(r.episodes)) return a;
@@ -591,6 +866,7 @@
       season: s.season,
       episode: s.ep
     };
+    setAudio(data, s);
     data.error = function (work, swap) {
       if (busy || typeof swap !== 'function') return;
       var failed = work.url;
@@ -612,6 +888,7 @@
         }
         current = other;
         work.url = other.url;
+        setAudio(work, other);
         if (at > 0 && work.timeline) {
           work.timeline.time = at;
           work.timeline.continued = false;
@@ -692,7 +969,44 @@
       show();
     }
     menu('Проверяю поток', [item('Отменить', 'Назад к выбору', cancel)], cancel);
-    pick(list(ep), function (first, unavailable) {
+    function renew(n, cb) {
+      var initial = list(n),
+        anchor = initial[0];
+      if (!anchor || !anchor.issued) return cb(initial);
+      hit.load(function (error, offers) {
+        var fresh = (offers || []).filter(function (t) {
+          return (
+            t.season === anchor.season &&
+            t.ep === n &&
+            t.voice === anchor.voice &&
+            t.releaseId === anchor.releaseId
+          );
+        });
+        if (!error && fresh.length)
+          rows = rows
+            .filter(function (r) {
+              return r.ep !== n;
+            })
+            .concat(fresh);
+        cb(list(n));
+      }, true);
+    }
+    function prepare(n, cb) {
+      var options = list(n),
+        first = options[0];
+      if (first && first.issued && Date.now() - first.issued > 90000)
+        return renew(n, function (newList) {
+          pick(newList, cb);
+        });
+      pick(options, function (poor, failed) {
+        if (failed && first && first.issued)
+          return renew(n, function (newList) {
+            pick(newList, cb);
+          });
+        cb(poor, failed);
+      });
+    }
+    prepare(ep, function (first, unavailable) {
       if (serial !== token) return;
       L.Select.hide();
       L.Controller.toggle('full');
@@ -732,7 +1046,7 @@
       note(first.source + ' · ' + first.voice + (first.q ? ' · ' + first.q + 'p' : ''));
       function warm(index) {
         clearTimeout(nextTimer);
-        if (!ids[index + 1]) return;
+        if (!ids[index + 1] || first.issued) return;
         nextTimer = setTimeout(function () {
           if (serial !== token || (L.Player.playdata && L.Player.playdata() !== playlist[index])) return;
           var next = list(ids[index + 1]);
@@ -745,6 +1059,7 @@
               var updated = cell(hit, next, best);
               playlist[index + 1].url = updated.url;
               playlist[index + 1].error = updated.error;
+              playlist[index + 1].jellyAudio = updated.jellyAudio;
             }
           });
         }, 3500);
@@ -752,6 +1067,17 @@
       playlist.forEach(function (entry, i) {
         entry.callback = function () {
           warm(i);
+        };
+        if (i === index || !first.issued) return;
+        // Lampa resolves function URLs as the episode is selected, before switching players.
+        entry.url = function (ready) {
+          prepare(ids[i], function (best) {
+            var resolved = cell(hit, list(ids[i]), best);
+            entry.url = resolved.url;
+            entry.jellyAudio = resolved.jellyAudio;
+            entry.error = resolved.error;
+            ready();
+          });
         };
       });
       L.Player.play(track);
@@ -851,28 +1177,29 @@
           }
         )
       );
-      menuItems.push(
-        item('Качество', quality ? 'До ' + quality + 'p' : 'Максимальное', function () {
-          choose(
-            'Предпочтительное качество',
-            [0].concat(
-              values(rows, 'q')
-                .filter(Boolean)
-                .sort(function (a, b) {
-                  return b - a;
-                })
-            ),
-            quality,
-            function (q) {
-              return q ? 'До ' + q + 'p' : 'Максимальное';
-            },
-            function (q) {
-              quality = q;
-              put('quality', q);
-            }
-          );
-        })
-      );
+      if (values(rows, 'q').some(Boolean))
+        menuItems.push(
+          item('Качество', quality ? 'До ' + quality + 'p' : 'Максимальное', function () {
+            choose(
+              'Предпочтительное качество',
+              [0].concat(
+                values(rows, 'q')
+                  .filter(Boolean)
+                  .sort(function (a, b) {
+                    return b - a;
+                  })
+              ),
+              quality,
+              function (q) {
+                return q ? 'До ' + q + 'p' : 'Максимальное';
+              },
+              function (q) {
+                quality = q;
+                put('quality', q);
+              }
+            );
+          })
+        );
       var eps = values(rows, 'ep').sort(function (a, b) {
         return a - b;
       });
@@ -883,7 +1210,9 @@
         var s = rank(opts, quality, source)[0],
           progress = timeline(hit, s);
         var info =
-          (s.q ? s.q + 'p · ' : '') + s.source + (opts.length > 1 ? ' · потоков ' + opts.length : '');
+          (s.adaptive ? 'HLS · ' : s.q ? s.q + 'p · ' : '') +
+          s.source +
+          (opts.length > 1 ? ' · потоков ' + opts.length : '');
         if (progress.percent) info += ' · ' + Math.floor(progress.percent) + '%';
         menuItems.push(
           item(
@@ -919,6 +1248,14 @@
   }
   function search(movie, mode, query, back, manual) {
     var tasks = [];
+    if (mode === 'direct' || mode === 'filmix')
+      tasks.push(function (cb) {
+        filmix(query, cb);
+      });
+    if (!manual && (mode === 'direct' || mode === 'collaps'))
+      tasks.push(function (cb) {
+        collaps(movie, cb);
+      });
     if ((!mode || mode === 'feeds') && get('feeds', []).length)
       tasks.push(function (cb) {
         catalogs(movie, query, manual, cb);
@@ -953,11 +1290,14 @@
           hits.sort(function (a, b) {
             return weight(a) - weight(b);
           });
-          var combined = bundle(
-            hits,
-            [query, manual ? '' : movie.original_title || movie.original_name || ''],
-            manual ? '' : String(movie.release_date || movie.first_air_date || '').slice(0, 4)
-          );
+          var combined =
+            mode === 'direct'
+              ? pairDirect(movie, hits)
+              : bundle(
+                  hits,
+                  [query, manual ? '' : movie.original_title || movie.original_name || ''],
+                  manual ? '' : String(movie.release_date || movie.first_air_date || '').slice(0, 4)
+                );
           if (combined) hits.unshift(combined);
           function display() {
             var items = hits.map(function (h) {
@@ -983,18 +1323,47 @@
                 })
               );
             });
-            items.push(
-              item(hits.length ? 'Изменить запрос' : 'Нет совпадений · изменить запрос', query, function () {
-                edit(
-                  'Название',
+            if (mode === 'collaps' || mode === 'direct')
+              items.push(
+                item('Указать ID фильма или сериала', 'IMDb tt… или номер Кинопоиска', function () {
+                  edit(
+                    'IMDb или Кинопоиск',
+                    '',
+                    function (text) {
+                      if (!/^tt\d{5,12}$/.test(text) && !/^\d{1,12}$/.test(text)) {
+                        note('Проверьте ID');
+                        return display();
+                      }
+                      var target = {};
+                      Object.keys(movie).forEach(function (k) {
+                        target[k] = movie[k];
+                      });
+                      target.imdb_id = /^tt/.test(text) ? text : '';
+                      target.kinopoisk_id = target.imdb_id ? '' : text;
+                      target.external_ids = {};
+                      search(target, 'collaps', query, back, false);
+                    },
+                    display
+                  );
+                })
+              );
+            if (mode !== 'collaps')
+              items.push(
+                item(
+                  hits.length ? 'Изменить запрос' : 'Нет совпадений · изменить запрос',
                   query,
-                  function (text) {
-                    search(movie, mode, text, back, true);
-                  },
-                  display
-                );
-              })
-            );
+                  function () {
+                    edit(
+                      'Название',
+                      query,
+                      function (text) {
+                        search(movie, mode, text, back, true);
+                      },
+                      display
+                    );
+                  }
+                )
+              );
             items.push(item('Другой источник', '', back));
             menu('Найдено · ' + hits.length, items, back);
           }
@@ -1096,387 +1465,7 @@
     }
     show();
   }
-  // Read the server's published modules. Never assume a provider URL or credentials.
-  var providers = ['Filmix', 'KinoPub', 'VeoVeo', 'ViDEX', 'Collaps'];
-  function lcBase(value) {
-    var s = String(value || '')
-      .trim()
-      .replace(/\/online\.js(?:\?.*)?$/i, '')
-      .replace(/\/+$/, '');
-    if (!/^https?:\/\/[a-z0-9.-]+(?::\d+)?(?:\/[a-z0-9_-]+)*$/i.test(s)) return '';
-    if (
-      /^http:/i.test(s) &&
-      (!w.location ||
-        w.location.protocol !== 'http:' ||
-        !/^http:\/\/(?:localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)(?=[:/]|$)/i.test(
-          s
-        ))
-    )
-      return '';
-    return s;
-  }
-  function lcLink(base, u) {
-    if (!base || typeof u !== 'string') return '';
-    var host = base.split('/').slice(0, 3).join('/');
-    if (u.indexOf('/') === 0) u = host + u;
-    if (u.indexOf(base + '/lite/') !== 0 || /[\\#\s<>"']/.test(u) || /\.\.|%2e/i.test(u.split('?')[0]))
-      return '';
-    return u;
-  }
-  function lcParams(url, params) {
-    Object.keys(params).forEach(function (k) {
-      var v = params[k];
-      if (v === undefined || v === null || v === '') return;
-      if (new RegExp('[?&]' + k + '=', 'i').test(url)) return;
-      url += (url.indexOf('?') < 0 ? '?' : '&') + k + '=' + encodeURIComponent(v);
-    });
-    return url;
-  }
-  function lcServer(movie, base, cb) {
-    var tv = movie.name || movie.first_air_date || movie.media_type === 'tv';
-    var card = {
-      id: movie.id,
-      title: movie.title || movie.name,
-      original_title: movie.original_title || movie.original_name,
-      serial: tv ? 1 : 0,
-      source: movie.source || 'tmdb',
-      year: String(movie.release_date || movie.first_air_date || '').slice(0, 4),
-      original_language: movie.original_language,
-      imdb_id: movie.imdb_id || (movie.external_ids || {}).imdb_id,
-      kinopoisk_id: movie.kinopoisk_id || movie.kp_id,
-      tmdb_id: movie.tmdb_id
-    };
-    json(lcParams(base + '/lite/events', card), function (err, events) {
-      if (err || !Array.isArray(events)) return cb(err || 'Сервер не вернул список источников', []);
-      var found = [];
-      providers.forEach(function (label) {
-        var key = label.toLowerCase();
-        var hit = events.filter(function (p) {
-          if (!p || p.vip || p.paid || p.work === false || /vip|платн|uaflix/i.test(p.name + ' ' + p.url))
-            return false;
-          var tag = norm(p.balanser || p.name).replace(/ /g, '');
-          return (
-            (tag === key ||
-              (key === 'filmix' && tag === 'filmixtv') ||
-              (key === 'videx' && norm(p.name) === 'videx')) &&
-            lcLink(base, p.url)
-          );
-        })[0];
-        if (hit) found.push({ label: label, url: lcParams(lcLink(base, hit.url), card) });
-      });
-      cb(null, found);
-    });
-  }
-  function lcRead(base, links, cb) {
-    parallel(
-      links.map(function (link) {
-        return function (next) {
-          var u = lcLink(base, link.url);
-          if (!u) return next({ err: 'Недействительная ссылка' });
-          json(
-            lcParams(u.replace(/([?&])rjson=false\b/i, '$1rjson=true'), { rjson: true }),
-            function (err, body) {
-              if (err || !body || body.rch || body.vip || body.paid)
-                return next({ err: err || 'Требуется доступ сервера' });
-              if (body.method === 'play' && !body.data)
-                body = { type: link.ep ? 'episode' : 'movie', data: [body] };
-              if (!Array.isArray(body.data)) return next({ err: 'Нет доступных видео' });
-              next({ link: link, body: body });
-            }
-          );
-        };
-      }),
-      cb
-    );
-  }
-  function lcRussian(v) {
-    return !/(?:укра[иї]н|английск|субтит|english|original|оригинал|uaflix|відео|дубляж укр|(?:^|[\s([])(?:ua|ukr|eng|укр|en|uk)(?:$|[\s)\]]))/i.test(
-      v || ''
-    );
-  }
-  function lcQuality(s) {
-    var n = String(s || '').match(/\b(2160|1440|1080|720|576|540|480|360|240|144)p?\b/i);
-    return n ? Number(n[1]) : 0;
-  }
-  function lcParse(base, res) {
-    var choices = [],
-      rows = [],
-      errors = [];
-    function add(kind, title, sub, link) {
-      var label = safe(title);
-      if (!label || !lcLink(base, link.url)) return;
-      var k = kind + '|' + norm(label);
-      var prev = choices.filter(function (c) {
-        return c.k === k;
-      })[0];
-      if (!prev) {
-        prev = { k: k, title: label, sub: sub, links: [] };
-        choices.push(prev);
-      }
-      prev.links.push(link);
-    }
-    res.forEach(function (part) {
-      if (part.err) {
-        errors.push(part.err);
-        return;
-      }
-      var p = part.link,
-        b = part.body,
-        voices = Array.isArray(b.voice) ? b.voice : [],
-        active = p.voice;
-      voices.forEach(function (v) {
-        if (!v || !v.name) return;
-        if (v.active) active = v.name;
-        else if (lcRussian(v.name))
-          add('voice', v.name, 'Озвучка', { label: p.label, url: v.url, season: p.season, voice: v.name });
-      });
-      b.data.forEach(function (d) {
-        if (
-          !d ||
-          d.paid ||
-          d.vip ||
-          /vip|платн/i.test([d.title, d.name, d.voice_name, d.translate].join(' '))
-        )
-          return;
-        if (b.type === 'season') {
-          var n = num((String(d.name).match(/\d+/) || [])[0]) || num(d.id);
-          if (n)
-            add('season', 'Сезон ' + n, 'Сезон', { label: p.label, url: d.url, season: n, voice: active });
-          return;
-        }
-        if (b.type === 'similar' || d.similar) {
-          add('similar:' + p.label + ':' + d.year, d.title, [p.label, d.year].filter(Boolean).join(' · '), {
-            label: p.label,
-            url: d.url
-          });
-          return;
-        }
-        var ep = num(d.e) || p.ep || 0,
-          season = num(d.s) || p.season || 0;
-        if (b.type === 'episode' && (!season || !ep)) return;
-        var raw = d.voice_name || active || d.translate || (ep ? d.details : '') || '';
-        if (!lcRussian(raw) || !lcRussian(d.translate) || !lcRussian(d.lang) || !lcRussian(d.language))
-          return;
-        var voice =
-          safe(raw)
-            .replace(/\b\d{3,4}p\b/gi, '')
-            .trim() || 'Дорожка · ' + p.label;
-        if (d.method === 'call' || d.method === 'link') {
-          add(
-            'file:' + season + ':' + ep + ':' + p.label,
-            (ep ? 'Серия ' + ep + ' · ' : '') + voice,
-            p.label,
-            { label: p.label, url: d.url, ep: ep, season: season, voice: voice }
-          );
-          return;
-        }
-        if (d.method && d.method !== 'play') return;
-        if (d.headers && Object.keys(d.headers).length) {
-          errors.push('Нужен серверный поток');
-          return;
-        }
-        function stream(q, u) {
-          if (typeof u !== 'string') return;
-          if (u[0] === '/' && u[1] !== '/') u = base.split('/').slice(0, 3).join('/') + u;
-          if (!urlOK(u)) return;
-          rows.push(row(p.label, voice, season, ep, q, u));
-        }
-        var before = rows.length;
-        if (d.quality && typeof d.quality === 'object')
-          Object.keys(d.quality).forEach(function (k) {
-            stream(lcQuality(k), d.quality[k]);
-          });
-        if (rows.length === before) stream(lcQuality(d.maxquality || raw || d.name), d.url || d.stream);
-      });
-    });
-    return { rows: uniq(rows), items: choices, errors: errors };
-  }
-  function lcBrowse(movie, base, links, back, depth) {
-    if (depth > 8) {
-      note('Вернитесь к списку источников');
-      back();
-      return;
-    }
-    function load(cb) {
-      lcRead(base, links, function (r) {
-        cb(lcParse(base, r));
-      });
-    }
-    spinner(
-      'Поиск · ' +
-        links
-          .map(function (p) {
-            return p.label;
-          })
-          .join(', '),
-      back,
-      function (done) {
-        load(function (found) {
-          done(function () {
-            var hit = {
-              id: 'lc:' + (movie.name ? 'tv:' : 'film:') + (movie.id || norm(movie.title || movie.name)),
-              name: movie.title || movie.name,
-              load: function (cb) {
-                load(function (v) {
-                  cb(null, v.rows);
-                });
-              }
-            };
-            function list() {
-              var entries = found.items.map(function (c) {
-                return item(
-                  c.title,
-                  c.sub + (c.links.length > 1 ? ' · источников ' + c.links.length : ''),
-                  function () {
-                    lcBrowse(movie, base, c.links, list, depth + 1);
-                  }
-                );
-              });
-              if (found.rows.length)
-                entries.unshift(
-                  item('Смотреть', values(found.rows, 'voice').join(' · '), function () {
-                    choices(movie, hit, found.rows, list);
-                  })
-                );
-              entries.push(item('К источникам', found.errors[0] || '', back));
-              menu(hit.name, entries, back);
-            }
-            if (found.rows.length && !found.items.length) choices(movie, hit, found.rows, back);
-            else if (!found.items.length) {
-              note(found.errors[0] || 'Нет доступных видео');
-              back();
-            } else list();
-          });
-        });
-      }
-    );
-  }
-  function modsLauncher(movie, view) {
-    var plugs = L.Manifest && L.Manifest.plugins;
-    var mod =
-      Array.isArray(plugs) &&
-      plugs.filter(function (p) {
-        return (
-          p &&
-          /^(?:modss?|mods.s)(?:\s|$)/i.test(p.name || p.component || '') &&
-          typeof p.onContextLauch === 'function'
-        );
-      })[0];
-    if (mod)
-      return function () {
-        L.Controller.toggle('full');
-        mod.onContextLauch(movie);
-      };
-    if (!view) return;
-    var btn = view
-      .find('.full-start__button')
-      .filter(function () {
-        return (
-          /^(modss?|mods.s)$/i.test($(this).text().trim()) ||
-          /(?:^|\s)view--modss?(?:\s|$)/i.test(this.className)
-        );
-      })
-      .first();
-    if (btn.length)
-      return function () {
-        L.Controller.toggle('full');
-        btn.trigger('hover:enter');
-      };
-  }
-  function lcMenu(movie, view, back) {
-    var base = lcBase(get('lampac', '')),
-      launch = modsLauncher(movie, view);
-    function setup() {
-      var urls = [],
-        opts = [];
-      if (L.Plugins && typeof L.Plugins.get === 'function') {
-        var installed = L.Plugins.get();
-        if (Array.isArray(installed))
-          installed.forEach(function (p) {
-            if (!p || typeof p.url !== 'string' || !/\/online\.js(?:\?|$)/i.test(p.url)) return;
-            var url = lcBase(p.url);
-            if (url && urls.indexOf(url) < 0) urls.push(url);
-          });
-      }
-      function connect(u) {
-        var next = lcBase(u);
-        if (!next) {
-          note('Введите HTTPS-адрес сервера без ключей');
-          return setup();
-        }
-        check(next, true);
-      }
-      urls.forEach(function (u) {
-        opts.push(
-          item(u.split('/')[2], 'Проверить сервер установленного плагина', function () {
-            connect(u);
-          })
-        );
-      });
-      if (launch) opts.push(item('Открыть MODS', 'Выбор источника внутри MODS', launch));
-      opts.push(
-        item('Указать сервер Lampac', 'HTTPS · без пароля и токенов', function () {
-          edit('Адрес Lampac', base || 'https://', connect, setup);
-        })
-      );
-      if (base)
-        opts.push(
-          item('Отключить сервер', base.split('/')[2], function () {
-            put('lampac', '');
-            base = '';
-            setup();
-          })
-        );
-      opts.push(item('Назад', '', back));
-      menu('Подключение источников', opts, back);
-    }
-    function check(u, save) {
-      spinner('Запрашиваю список источников', back, function (done) {
-        lcServer(movie, u, function (err, found) {
-          done(function () {
-            if (err) {
-              note(err);
-              return setup();
-            }
-            if (save) {
-              base = u;
-              put('lampac', base);
-            }
-            function show() {
-              var items = [];
-              if (found.length > 1)
-                items.push(
-                  item('Автоматически', 'Объединить доступные источники', function () {
-                    lcBrowse(movie, base, found, show, 0);
-                  })
-                );
-              providers.forEach(function (name) {
-                var link = found.filter(function (p) {
-                  return p.label === name;
-                })[0];
-                if (link)
-                  items.push(
-                    item(name, 'В списке сервера', function () {
-                      lcBrowse(movie, base, [link], show, 0);
-                    })
-                  );
-              });
-              if (!found.length)
-                items.push(item('Нет подходящих источников', 'Проверить подключение', setup));
-              if (launch) items.push(item('Открыть MODS', 'Выбор источника внутри MODS', launch));
-              items.push(item('Настроить сервер', base.split('/')[2], setup));
-              menu('Источник · ' + found.length + ' из 5', items, back);
-            }
-            show();
-          });
-        });
-      });
-    }
-    if (base) check(base, false);
-    else setup();
-  }
-
-  function open(movie, view) {
+  function open(movie) {
     if (!movie) return;
     serial++;
     var title = safe(movie.title || movie.name || movie.original_title || movie.original_name);
@@ -1491,9 +1480,19 @@
         };
       }
       var items = [
-        item('Источники', 'Filmix · KinoPub · VeoVeo · ViDEX · Collaps', function () {
-          lcMenu(movie, view, home);
-        }),
+        item('Filmix + Collaps', 'Поиск по названию и ID · автоматический резерв', direct('direct')),
+        item(
+          'Filmix',
+          w.location && w.location.protocol === 'http:'
+            ? 'Гостевой доступ · до 480p · HTTP'
+            : 'Гостевой доступ · до 480p · HTTPS',
+          direct('filmix')
+        ),
+        item(
+          'Collaps',
+          collapseId(movie) ? 'Русские дорожки · адаптивный HLS' : 'Нужен ID Кинопоиска или IMDb',
+          direct('collaps')
+        ),
         item('Автопоиск', 'Архив RU · AniLibria · PeerTube · каталоги', direct('')),
         item('Архив RU', 'Internet Archive · видео на русском', direct('ia')),
         item('AniLibria', 'Аниме · до 1080p', direct('ani')),
@@ -1520,7 +1519,7 @@
         '"><svg viewBox="0 0 32 32" width="32" height="32" fill="none"><circle cx="16" cy="16" r="14" stroke="currentColor" stroke-width="2.5"/><path d="M12 9L24 16L12 23Z" fill="currentColor"/></svg><span>Jelly Online</span></div>'
     );
     btn.on('hover:enter', function () {
-      open(e.data.movie, view);
+      open(e.data.movie);
     });
     var anchor = view.find('.view--torrent').first();
     if (!anchor.length) anchor = view.find('.full-start__button').first();
