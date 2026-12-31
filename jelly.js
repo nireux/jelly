@@ -101,6 +101,20 @@
 
     function voice(row) { return row.voiceStudio || row.voiceType || ''; }
 
+    function reason(problem) {
+        var status = problem && Number(problem.status);
+        if (status > 0) return 'HTTP ' + status;
+        if (status === 0) return problem.statusText === 'timeout' ? 'тайм-аут' : 'ошибка сети';
+        return 'нет данных';
+    }
+
+    // Keep diagnostics local. Never log URLs, tokens, response bodies or headers.
+    function notify(message) {
+        if (app.Noty && app.Activity && (app.Activity.active() || {}).component === 'online_mod') {
+            app.Noty.show('Jelly · CDNVideoHub · ' + message, {time: 9000});
+        }
+    }
+
     function attach(net) {
         var native = net.native;
         if (typeof native !== 'function') return;
@@ -125,49 +139,78 @@
                         listUrl = url;
                         listOptions = options;
                     }
+                    if (!json) notify('плейлист · неверный формат');
                     done(json);
-                }, fail);
+                }, function (problem) {
+                    notify('плейлист · ' + reason(problem));
+                    return fail.apply(this, arguments);
+                });
             }
 
             var rows = list && list.items.filter(function (row) {
                 return row && String(row.vkId) === match[2];
             });
             var row = rows && rows.length === 1 && rows[0];
-            if (!row || row.season == null || row.episode == null) return native.apply(this, arguments);
+            if (!row || row.season == null || row.episode == null) {
+                var args = Array.prototype.slice.call(arguments);
+                args[2] = function (problem) {
+                    notify('видео · ' + reason(problem) + ' · без привязки к серии');
+                    return fail.apply(this, arguments);
+                };
+                return native.apply(this, args);
+            }
+            var first, change;
+            var started = Date.now();
+            var context = (/[?&]vt=./.test(url) ? 'vt+' : 'vt−') +
+                (options && options.headers && options.headers.Origin ? ' · Origin+' : ' · Origin−');
 
-            function report(problem) {
+            function report(problem, detail) {
                 fail(problem || {});
-                var reason = 'нет ссылки в ответе';
-                if (problem && Number(problem.status) > 0) reason = 'HTTP ' + Number(problem.status);
-                else if (problem && problem.status === 0) reason = 'ошибка сети или тайм-аут';
-                if (app.Noty && app.Activity && (app.Activity.active() || {}).component === 'online_mod') {
-                    app.Noty.show('Jelly · CDNVideoHub · ' + reason, {time: 5000});
-                }
+                notify(first + ' · ' + context + (detail ? ' → ' + detail : ''));
             }
 
             function fetchVideo(address, bad) {
                 return read(address, options, function (raw) {
                     var video = stream(raw);
-                    if (video) done(video);
-                    else bad();
+                    if (!video) return bad(null, 'нет ссылки');
+                    if (change) notify(first + ' → ' + change + ' · ссылка получена');
+                    done(video);
                 }, bad);
             }
 
-            function refresh(problem) {
-                if (problem && [401, 403, 429].indexOf(Number(problem.status)) >= 0) return report(problem);
-                read(listUrl, listOptions, function (raw) {
+            function refresh(problem, detail) {
+                var status = problem && Number(problem.status);
+                first = 'видео ' + (problem ? reason(problem) : detail || 'нет ссылки') +
+                    ' (' + (Date.now() - started) + ' мс)';
+                if (status === 401 || status === 429 || (problem && problem.statusText === 'abort')) {
+                    return report(problem);
+                }
+                // Ask the original playlist for updated metadata once, using the same options.
+                return read(listUrl, listOptions, function (raw) {
                     var fresh = playlist(raw);
-                    if (!fresh) return report(problem);
+                    if (!fresh) return report(problem, 'плейлист: неверный формат');
                     var candidates = fresh.items.filter(function (other) {
                         return other && String(other.season) === String(row.season) &&
                             String(other.episode) === String(row.episode) && voice(other) === voice(row) &&
                             other.vkId && /^[a-zA-Z0-9_-]+$/.test(other.vkId);
                     });
-                    if (candidates.length !== 1) return report(problem);
-                    var next = url.split('/video/')[0] + '/video/' + candidates[0].vkId;
-                    if (fresh.vt) next += '?vt=' + encodeURIComponent(fresh.vt);
-                    fetchVideo(next, report);
-                }, report);
+                    if (candidates.length !== 1) return report(problem, 'совпадений: ' + candidates.length);
+                    var id = String(candidates[0].vkId);
+                    var next = url.split('/video/')[0] + '/video/' + id;
+                    // Same URL builder and vt representation as Online Mod getStream().
+                    if (fresh.vt) next = app.Utils.addUrlComponent(next, 'vt=' + fresh.vt);
+                    var newId = id !== match[2];
+                    var newVt = String(fresh.vt || '') !== String(list.vt || '');
+                    if (status === 403 && ((!newId && !newVt) || next === url || (list.vt && !fresh.vt))) {
+                        return report(problem, list.vt && !fresh.vt ? 'нет нового vt' : 'ID и vt прежние');
+                    }
+                    change = newId ? (newVt ? 'новые ID и vt' : 'новый ID') : (newVt ? 'новый vt' : 'повтор');
+                    return fetchVideo(next, function (error) {
+                        report(error, change + ' · ' + (error ? reason(error) : 'нет ссылки'));
+                    });
+                }, function (error) {
+                    report(error, 'обновление плейлиста · ' + reason(error));
+                });
             }
             return fetchVideo(url, refresh);
         };
